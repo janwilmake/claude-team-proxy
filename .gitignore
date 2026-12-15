@@ -1,6 +1,6 @@
 # Nothing secret belongs in this folder; these are here in case.
 .credentials.json
 .claude.json
-team-org-id
+login-pin
 .env*
 .DS_Store
