@@ -1,0 +1,5 @@
+#!/bin/bash
+# Sits before the real Claude Code on PATH. In a folder with a .use-claude-team
+# marker (here or above) it starts the Team profile; elsewhere it starts the
+# real `claude` unchanged.
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/claude-team" __auto "$@"

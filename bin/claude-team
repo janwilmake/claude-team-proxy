@@ -1,0 +1,216 @@
+#!/bin/bash
+# Run Claude Code on the company's Claude Team organisation.
+# It never reads, prints or stores a token: Claude Code keeps its own login in
+# the macOS Keychain, one entry per CLAUDE_CONFIG_DIR. This script only picks
+# the directory and checks the login before each start. See README.md.
+set -u
+
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+TEAM_DIR="$HOME/.claude-team"
+PIN="$TEAM_DIR/team-org-id"
+MARKER=".use-claude-team"
+
+die() { printf 'claude-team: %s\n' "$*" >&2; exit 1; }
+
+# The first `claude` on PATH that is not our own bin/claude.
+real_claude() {
+  local d IFS=:
+  for d in $PATH; do
+    [ -x "$d/claude" ] && [ ! "$d/claude" -ef "$BIN/claude" ] && { printf '%s\n' "$d/claude"; return 0; }
+  done
+  [ -x "$HOME/.local/bin/claude" ] && { printf '%s\n' "$HOME/.local/bin/claude"; return 0; }
+  return 1
+}
+
+# The marker that applies to the current folder: here or in any parent. Both the
+# path as typed and the real path count, so a symlink can't hide a marker.
+find_marker() {
+  local start d
+  for start in "$PWD" "$(pwd -P)"; do
+    d="$start"
+    while :; do
+      [ -f "${d%/}/$MARKER" ] && { printf '%s\n' "${d%/}/$MARKER"; return 0; }
+      [ "$d" = / ] || [ -z "$d" ] && break
+      d="$(dirname "$d")"
+    done
+  done
+  return 1
+}
+
+is_team_env() { [ "${CLAUDE_CONFIG_DIR:-}" = "$TEAM_DIR" ]; }
+
+# Switch this process to the Team profile and drop every variable that could
+# replace its login (keys, tokens, other endpoints, cloud providers).
+enter_team() {
+  local v from_session=""
+  [ -n "${CLAUDECODE:-}" ] && ! is_team_env && from_session=1
+  for v in $(compgen -e); do
+    case "$v" in
+      ANTHROPIC_*|CLAUDE_CODE_OAUTH_*|CLAUDE_CODE_USE_*|CLAUDE_SECURESTORAGE_CONFIG_DIR) unset "$v" ;;
+      # Started from inside a personal session: don't stay attached to it.
+      CLAUDECODE|CLAUDE_CODE_*) [ -n "$from_session" ] && unset "$v" ;;
+    esac
+  done
+  export CLAUDE_CONFIG_DIR="$TEAM_DIR"
+  # /feedback uploads the conversation and keeps it for 5 years: off here.
+  export DISABLE_FEEDBACK_COMMAND=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 DISABLE_ERROR_REPORTING=1
+}
+
+# `claude auth status` holds the account, never a token.
+read_login() {
+  LOGIN="$("$CLAUDE" auth status --json 2>/dev/null)"
+  METHOD="$(field authMethod)"; PROVIDER="$(field apiProvider)"
+  PLAN="$(field subscriptionType)"; ORG_ID="$(field orgId)"
+  ORG_NAME="$(field orgName)"; EMAIL="$(field email)"
+}
+field() { local v; v="$(printf '%s' "$LOGIN" | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null)" && printf '%s' "$v"; }
+
+# Sets WHY and fails unless the login is a claude.ai login on a Team plan. The
+# org name is no proof: a personal Max org can carry the company's name too.
+is_team_login() {
+  WHY=""
+  if [ -z "$METHOD" ] || [ "$METHOD" = none ]; then WHY="not logged in. Run: claude-team login"
+  elif [ "$METHOD" != claude.ai ] || [ "$PROVIDER" != firstParty ]; then WHY="login is '$METHOD' ($PROVIDER), not the Team login. Look for an apiKeyHelper or a provider setting in this folder's .claude/ or in $TEAM_DIR/settings.json"
+  elif [ "$PLAN" != team ] && [ "$PLAN" != enterprise ]; then WHY="logged in on plan '${PLAN:-unknown}', not on a Team plan. Run: claude-team login"
+  elif [ -z "$ORG_ID" ]; then WHY="Claude Code did not report an organisation id"
+  fi
+  [ -z "$WHY" ]
+}
+
+is_pinned_login() {
+  is_team_login || return 1
+  if [ ! -s "$PIN" ]; then WHY="no organisation pinned yet. Run: claude-team login"
+  elif [ "$ORG_ID" != "$(cat "$PIN")" ]; then WHY="logged in to another Team organisation ($ORG_ID) than the pinned one. Run: claude-team login"
+  fi
+  [ -z "$WHY" ]
+}
+
+# A settings file can set an API key or another endpoint through "env", and
+# `claude auth status` does not show it. Names only; values are never printed.
+check_settings() {
+  local start d f hit files=("$TEAM_DIR/settings.json")
+  for start in "$PWD" "$(pwd -P)"; do
+    d="$start"
+    while :; do
+      # ~/.claude is the personal profile: a Team session reads it only when it
+      # starts in the home folder itself, where it counts as project settings.
+      if [ "$d" != "$HOME" ] || [ "$start" = "$HOME" ]; then
+        files+=("${d%/}/.claude/settings.json" "${d%/}/.claude/settings.local.json")
+      fi
+      [ "$d" = / ] || [ -z "$d" ] && break
+      d="$(dirname "$d")"
+    done
+  done
+  for f in "${files[@]}"; do
+    [ -f "$f" ] || continue
+    hit="$(grep -oE '"(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|UNIX_SOCKET|CUSTOM_HEADERS|PROFILE)|CLAUDE_CODE_OAUTH_[A-Z_]+|CLAUDE_CODE_USE_[A-Z_]+)"[[:space:]]*:' "$f" | tr -d '": \t' | sort -u | tr '\n' ' ')"
+    [ -n "$hit" ] && { WHY="$f sets ${hit% }, which would bypass the Team login. Remove it there"; return 1; }
+  done
+  return 0
+}
+
+describe() {
+  if [ -z "$METHOD" ] || [ "$METHOD" = none ]; then echo "    not logged in"; return; fi
+  echo "    plan:   ${PLAN:-none} (login: $METHOD)"
+  echo "    org:    ${ORG_NAME:-unknown}"
+  echo "    org id: ${ORG_ID:-unknown}"
+  echo "    email:  ${EMAIL:-unknown}"
+}
+
+cmd_login() {
+  local answer
+  umask 077; mkdir -p "$TEAM_DIR"; chmod 700 "$TEAM_DIR"
+  enter_team
+  echo "Opening the Claude login for the Team profile ($TEAM_DIR)."
+  echo "In the browser, choose the organisation with the TEAM plan. Your personal login is not touched."
+  "$CLAUDE" auth login --claudeai "$@" || die "login did not finish"
+  read_login
+  echo "Logged in:"; describe
+  is_team_login || die "$WHY"
+  if [ -s "$PIN" ]; then
+    is_pinned_login || die "this is not the pinned organisation ($(cat "$PIN")). Log in again and choose that one, or change the id in $PIN if the Team organisation really changed."
+  else
+    printf 'Pin this organisation, so claude-team refuses any other? [y/N] '
+    read -r answer
+    case "$answer" in y|Y|yes) ;; *) die "not pinned; claude-team will not start until you run 'claude-team login' again" ;; esac
+    printf '%s\n' "$ORG_ID" > "$PIN"
+  fi
+  if [ ! -e "$TEAM_DIR/settings.json" ]; then
+    # forceLoginOrgUUID only preselects the org at the next login; the check in
+    # this script is what enforces it.
+    cat > "$TEAM_DIR/settings.json" <<JSON
+{
+  "forceLoginMethod": "claudeai",
+  "forceLoginOrgUUID": "$ORG_ID",
+  "statusLine": { "type": "command", "command": "'$BIN/claude-team' statusline" }
+}
+JSON
+  fi
+  echo "Done. Mark a customer folder with: claude-team mark <folder>"
+}
+
+cmd_status() {
+  local m
+  if is_team_env; then echo "This shell or session: TEAM profile"
+  else echo "This shell or session: PERSONAL profile (${CLAUDE_CONFIG_DIR:-default})"; fi
+  read_login; describe
+  if is_team_env; then
+    if is_pinned_login && check_settings; then echo "    check:  OK, the pinned Team organisation"
+    else echo "    check:  FAILED: $WHY"; fi
+  fi
+  if m="$(find_marker)"; then
+    echo "'claude' started in this folder: TEAM (marker: $m)"
+  elif is_team_env; then echo "'claude' started in this folder: TEAM (this shell is already on it)"
+  else echo "'claude' started in this folder: PERSONAL (no $MARKER file here or above)"; fi
+  if ! is_team_env; then
+    ( enter_team; read_login; echo "Team profile:"; describe
+      if is_pinned_login && check_settings; then echo "    check:  OK, the pinned Team organisation"; else echo "    check:  FAILED: $WHY"; fi )
+  fi
+}
+
+cmd_mark() {
+  local dir
+  dir="$(cd "${1:-.}" 2>/dev/null && pwd -P)" || die "no such folder: ${1:-.}"
+  [ "$dir" = / ] || [ "$dir" = "$(cd "$HOME" && pwd -P)" ] && die "not marking $dir: that would put everything on the Team org"
+  [ -e "$dir/$MARKER" ] || printf 'Claude Code runs on the Claude Team organisation in this folder (claude-team-proxy). No secrets here.\n' > "$dir/$MARKER" || die "could not write $dir/$MARKER"
+  echo "Marked: 'claude' in $dir and below now uses the Team organisation."
+  printf 'To undo, delete the marker: rm %q\n' "$dir/$MARKER"
+}
+
+cmd_run() {
+  enter_team
+  case "${1:-}" in
+    # No conversation starts here, so no check (and login must work when it fails).
+    auth|update|upgrade|install|doctor|-v|--version|-h|--help) exec "$CLAUDE" "$@" ;;
+  esac
+  read_login
+  is_pinned_login && check_settings || die "refusing to start: $WHY"
+  # stderr, so `claude -p` output stays clean.
+  echo "claude-team: $ORG_NAME, plan $PLAN, org $ORG_ID" >&2
+  exec "$CLAUDE" "$@"
+}
+
+usage() {
+  cat <<'TXT'
+claude-team                 start Claude Code on the Team organisation, in any folder
+claude-team <claude args>   same, with Claude Code's own arguments
+claude-team login           log the Team profile in, check the plan, pin the organisation
+claude-team status          which account this session uses, and which one 'claude' picks here
+claude-team mark [folder]   from now on plain 'claude' uses the Team organisation there
+claude-team usage           this text
+TXT
+}
+
+CLAUDE="$(real_claude)" || die "Claude Code is not installed (no 'claude' on PATH)"
+case "${1:-}" in
+  login|/login) shift; cmd_login "$@" ;;
+  status) cmd_status ;;
+  mark) shift; cmd_mark "$@" ;;
+  usage) usage ;;
+  statusline) cat >/dev/null; read_login
+    if is_team_env && is_pinned_login; then echo "TEAM: $ORG_NAME ($PLAN)"; else echo "NOT THE TEAM ORG: stop, run claude-team status"; fi ;;
+  # Called by bin/claude: Team if the folder is marked or the shell is already on it.
+  __auto) shift
+    if is_team_env || find_marker >/dev/null; then cmd_run "$@"; else exec "$CLAUDE" "$@"; fi ;;
+  *) cmd_run "$@" ;;
+esac
