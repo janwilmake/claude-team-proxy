@@ -7,8 +7,10 @@ Despite the name there is no network proxy. Two small bash scripts pick which Cl
 ## Install
 
 ```sh
-~/claude-team-proxy/install.sh
+git clone https://github.com/janwilmake/claude-team-proxy ~/claude-team-proxy && ~/claude-team-proxy/install.sh
 ```
+
+For macOS with zsh, and Claude Code already installed. Not made by or affiliated with Anthropic.
 
 This adds one line to `~/.zshrc` that puts `bin/` first on `PATH`. Open a new terminal, then log the Team profile in once:
 
