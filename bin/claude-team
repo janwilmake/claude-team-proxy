@@ -6,8 +6,6 @@
 set -u
 
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-TEAM_DIR="$HOME/.claude-team"
-PIN="$TEAM_DIR/team-org-id"
 MARKER=".use-claude-team"
 
 die() { printf 'claude-team: %s\n' "$*" >&2; exit 1; }
@@ -22,19 +20,46 @@ real_claude() {
   return 1
 }
 
-# The marker that applies to the current folder: here or in any parent. Both the
-# path as typed and the real path count, so a symlink can't hide a marker.
-find_marker() {
-  local start d
-  for start in "$PWD" "$(pwd -P)"; do
-    d="$start"
-    while :; do
-      [ -f "${d%/}/$MARKER" ] && { printf '%s\n' "${d%/}/$MARKER"; return 0; }
-      [ "$d" = / ] || [ -z "$d" ] && break
-      d="$(dirname "$d")"
-    done
+# One profile per Team organisation: "default" is ~/.claude-team, any other name
+# is ~/.claude-team-<name>.
+valid_name() { [[ "$1" =~ ^[[:lower:][:digit:]][[:lower:][:digit:]-]*$ ]]; }
+dir_of() { if [ "$1" = default ]; then echo "$HOME/.claude-team"; else echo "$HOME/.claude-team-$1"; fi; }
+use_profile() {
+  valid_name "$1" || die "'$1' is not a profile name (lowercase letters, digits and -)"
+  PROFILE="$1"; TEAM_DIR="$(dir_of "$1")"; PIN="$TEAM_DIR/team-org-id"
+  if [ "$1" = default ]; then ME="claude-team"; else ME="claude-team @$1"; fi
+}
+
+# The profile this shell or session is on, or nothing when it is personal.
+env_profile() {
+  case "${CLAUDE_CONFIG_DIR:-}" in
+    "$HOME/.claude-team") echo default ;;
+    "$HOME/.claude-team-"*) echo "${CLAUDE_CONFIG_DIR#"$HOME/.claude-team-"}" ;;
+  esac
+}
+
+# The nearest marker in a folder or its parents.
+marker_above() {
+  local d="$1"
+  while :; do
+    [ -f "${d%/}/$MARKER" ] && { printf '%s\n' "${d%/}/$MARKER"; return 0; }
+    [ "$d" = / ] || [ -z "$d" ] && return 1
+    d="$(dirname "$d")"
   done
-  return 1
+}
+marker_profile() { local p; p="$(sed -n 's/^profile:[[:space:]]*//p' "$1" | head -1)"; echo "${p:-default}"; }
+
+# Sets MARK (file) and MARK_PROFILE for the current folder, both empty when it is
+# not marked. The path as typed and the real path both count, so a symlink can't
+# hide a marker; if they name different profiles there is no safe choice.
+read_marker() {
+  local real
+  MARK="$(marker_above "$PWD")"; real="$(marker_above "$(pwd -P)")"
+  [ -n "$MARK" ] || MARK="$real"
+  MARK_PROFILE=""; [ -n "$MARK" ] || return 0
+  MARK_PROFILE="$(marker_profile "$MARK")"
+  valid_name "$MARK_PROFILE" || die "$MARK names an invalid profile"
+  [ -z "$real" ] || [ "$(marker_profile "$real")" = "$MARK_PROFILE" ] || die "two markers disagree about this folder: $MARK and $real"
 }
 
 is_team_env() { [ "${CLAUDE_CONFIG_DIR:-}" = "$TEAM_DIR" ]; }
@@ -69,9 +94,9 @@ field() { local v; v="$(printf '%s' "$LOGIN" | /usr/bin/plutil -extract "$1" raw
 # org name is no proof: a personal Max org can carry the company's name too.
 is_team_login() {
   WHY=""
-  if [ -z "$METHOD" ] || [ "$METHOD" = none ]; then WHY="not logged in. Run: claude-team login"
+  if [ -z "$METHOD" ] || [ "$METHOD" = none ]; then WHY="not logged in. Run: $ME login"
   elif [ "$METHOD" != claude.ai ] || [ "$PROVIDER" != firstParty ]; then WHY="login is '$METHOD' ($PROVIDER), not the Team login. Look for an apiKeyHelper or a provider setting in this folder's .claude/ or in $TEAM_DIR/settings.json"
-  elif [ "$PLAN" != team ] && [ "$PLAN" != enterprise ]; then WHY="logged in on plan '${PLAN:-unknown}', not on a Team plan. Run: claude-team login"
+  elif [ "$PLAN" != team ] && [ "$PLAN" != enterprise ]; then WHY="logged in on plan '${PLAN:-unknown}', not on a Team plan. Run: $ME login"
   elif [ -z "$ORG_ID" ]; then WHY="Claude Code did not report an organisation id"
   fi
   [ -z "$WHY" ]
@@ -79,8 +104,8 @@ is_team_login() {
 
 is_pinned_login() {
   is_team_login || return 1
-  if [ ! -s "$PIN" ]; then WHY="no organisation pinned yet. Run: claude-team login"
-  elif [ "$ORG_ID" != "$(cat "$PIN")" ]; then WHY="logged in to another Team organisation ($ORG_ID) than the pinned one. Run: claude-team login"
+  if [ ! -s "$PIN" ]; then WHY="no organisation pinned yet. Run: $ME login"
+  elif [ "$ORG_ID" != "$(cat "$PIN")" ]; then WHY="logged in to another Team organisation ($ORG_ID) than the pinned one. Run: $ME login"
   fi
   [ -z "$WHY" ]
 }
@@ -118,10 +143,10 @@ describe() {
 }
 
 cmd_login() {
-  local answer
+  local answer f
   umask 077; mkdir -p "$TEAM_DIR"; chmod 700 "$TEAM_DIR"
   enter_team
-  echo "Opening the Claude login for the Team profile ($TEAM_DIR)."
+  echo "Opening the Claude login for the Team profile '$PROFILE' ($TEAM_DIR)."
   echo "In the browser, choose the organisation with the TEAM plan. Your personal login is not touched."
   "$CLAUDE" auth login --claudeai "$@" || die "login did not finish"
   read_login
@@ -130,9 +155,13 @@ cmd_login() {
   if [ -s "$PIN" ]; then
     is_pinned_login || die "this is not the pinned organisation ($(cat "$PIN")). Log in again and choose that one, or change the id in $PIN if the Team organisation really changed."
   else
+    # Two profiles on one organisation means the wrong one was chosen in the browser.
+    for f in "$HOME"/.claude-team/team-org-id "$HOME"/.claude-team-*/team-org-id; do
+      [ -s "$f" ] && [ "$(cat "$f")" = "$ORG_ID" ] && die "not pinned: profile folder $(dirname "$f") already uses this organisation. Run '$ME login' again and choose the other one"
+    done
     printf 'Pin this organisation, so claude-team refuses any other? [y/N] '
     read -r answer
-    case "$answer" in y|Y|yes) ;; *) die "not pinned; claude-team will not start until you run 'claude-team login' again" ;; esac
+    case "$answer" in y|Y|yes) ;; *) die "not pinned; claude-team will not start until you run '$ME login' again" ;; esac
     printf '%s\n' "$ORG_ID" > "$PIN"
   fi
   if [ ! -e "$TEAM_DIR/settings.json" ]; then
@@ -146,34 +175,42 @@ cmd_login() {
 }
 JSON
   fi
-  echo "Done. Mark a customer folder with: claude-team mark <folder>"
+  echo "Done. Mark a customer folder with: $ME mark <folder>"
+}
+
+check_line() {
+  if is_pinned_login && check_settings; then echo "    check:  OK, the pinned Team organisation"
+  else echo "    check:  FAILED: $WHY"; fi
 }
 
 cmd_status() {
-  local m
-  if is_team_env; then echo "This shell or session: TEAM profile"
+  local now d; now="$(env_profile)"
+  if [ -n "$now" ]; then use_profile "$now"; echo "This shell or session: TEAM profile '$now'"
   else echo "This shell or session: PERSONAL profile (${CLAUDE_CONFIG_DIR:-default})"; fi
-  read_login; describe
-  if is_team_env; then
-    if is_pinned_login && check_settings; then echo "    check:  OK, the pinned Team organisation"
-    else echo "    check:  FAILED: $WHY"; fi
-  fi
-  if m="$(find_marker)"; then
-    echo "'claude' started in this folder: TEAM (marker: $m)"
-  elif is_team_env; then echo "'claude' started in this folder: TEAM (this shell is already on it)"
+  read_login; describe; [ -n "$now" ] && check_line
+  if [ -n "$MARK" ]; then echo "'claude' started in this folder: TEAM profile '$MARK_PROFILE' (marker: $MARK)"
+  elif [ -n "$now" ]; then echo "'claude' started in this folder: TEAM profile '$now' (this shell is already on it)"
   else echo "'claude' started in this folder: PERSONAL (no $MARKER file here or above)"; fi
-  if ! is_team_env; then
-    ( enter_team; read_login; echo "Team profile:"; describe
-      if is_pinned_login && check_settings; then echo "    check:  OK, the pinned Team organisation"; else echo "    check:  FAILED: $WHY"; fi )
-  fi
+  for d in "$HOME"/.claude-team "$HOME"/.claude-team-*; do
+    [ -d "$d" ] || continue
+    d="${d#"$HOME/.claude-team"}"; d="${d#-}"; d="${d:-default}"
+    [ "$d" = "$now" ] && continue
+    ( use_profile "$d"; enter_team; read_login; echo "Team profile '$d':"; describe; check_line )
+  done
 }
 
 cmd_mark() {
-  local dir
+  local dir old
   dir="$(cd "${1:-.}" 2>/dev/null && pwd -P)" || die "no such folder: ${1:-.}"
   [ "$dir" = / ] || [ "$dir" = "$(cd "$HOME" && pwd -P)" ] && die "not marking $dir: that would put everything on the Team org"
-  [ -e "$dir/$MARKER" ] || printf 'Claude Code runs on the Claude Team organisation in this folder (claude-team-proxy). No secrets here.\n' > "$dir/$MARKER" || die "could not write $dir/$MARKER"
-  echo "Marked: 'claude' in $dir and below now uses the Team organisation."
+  if [ -e "$dir/$MARKER" ]; then
+    old="$(marker_profile "$dir/$MARKER")"
+    [ "$old" = "$PROFILE" ] || die "$dir is already marked for profile '$old'. To change it, delete $dir/$MARKER first"
+  else
+    printf '# Claude Code runs on this Claude Team profile in this folder (claude-team-proxy). No secrets here.\nprofile: %s\n' "$PROFILE" > "$dir/$MARKER" || die "could not write $dir/$MARKER"
+  fi
+  echo "Marked: 'claude' in $dir and below now uses the Team profile '$PROFILE'."
+  [ -s "$PIN" ] || echo "This profile is not logged in yet. Run: $ME login"
   printf 'To undo, delete the marker: rm %q\n' "$dir/$MARKER"
 }
 
@@ -183,10 +220,12 @@ cmd_run() {
     # No conversation starts here, so no check (and login must work when it fails).
     auth|update|upgrade|install|doctor|-v|--version|-h|--help) exec "$CLAUDE" "$@" ;;
   esac
+  # A folder marked for one team must never run on another.
+  [ -z "$MARK" ] || [ "$MARK_PROFILE" = "$PROFILE" ] || die "refusing to start: this folder is marked for profile '$MARK_PROFILE', not '$PROFILE' ($MARK)"
   read_login
   is_pinned_login && check_settings || die "refusing to start: $WHY"
   # stderr, so `claude -p` output stays clean.
-  echo "claude-team: $ORG_NAME, plan $PLAN, org $ORG_ID" >&2
+  echo "claude-team: profile $PROFILE, $ORG_NAME, plan $PLAN, org $ORG_ID" >&2
   exec "$CLAUDE" "$@"
 }
 
@@ -195,22 +234,34 @@ usage() {
 claude-team                 start Claude Code on the Team organisation, in any folder
 claude-team <claude args>   same, with Claude Code's own arguments
 claude-team login           log the Team profile in, check the plan, pin the organisation
-claude-team status          which account this session uses, and which one 'claude' picks here
 claude-team mark [folder]   from now on plain 'claude' uses the Team organisation there
+claude-team status          which account this session uses, which one 'claude' picks here, all profiles
 claude-team usage           this text
+
+More than one Team organisation: put @name first, with a name you choose.
+claude-team @acme login     claude-team @acme mark [folder]     claude-team @acme
 TXT
 }
 
 CLAUDE="$(real_claude)" || die "Claude Code is not installed (no 'claude' on PATH)"
+ASKED=""
+if [[ "${1:-}" =~ ^@[^[:space:]/.]+$ ]]; then ASKED="${1#@}"; shift; fi
 case "${1:-}" in
-  login|/login) shift; cmd_login "$@" ;;
+  login|/login) shift; use_profile "${ASKED:-default}"; cmd_login "$@"; exit ;;
+  mark) shift; use_profile "${ASKED:-default}"; cmd_mark "$@"; exit ;;
+  usage) usage; exit ;;
+  statusline) cat >/dev/null; NOW="$(env_profile)"; use_profile "${NOW:-default}"; read_login
+    if [ -n "$NOW" ] && is_pinned_login; then echo "TEAM $PROFILE: $ORG_NAME ($PLAN)"; else echo "NOT THE TEAM ORG: stop, run claude-team status"; fi; exit ;;
+esac
+
+# Which profile: the one asked for, else the folder's, else the one this shell is on.
+read_marker
+PICK="${ASKED:-${MARK_PROFILE:-$(env_profile)}}"
+case "${1:-}" in
   status) cmd_status ;;
-  mark) shift; cmd_mark "$@" ;;
-  usage) usage ;;
-  statusline) cat >/dev/null; read_login
-    if is_team_env && is_pinned_login; then echo "TEAM: $ORG_NAME ($PLAN)"; else echo "NOT THE TEAM ORG: stop, run claude-team status"; fi ;;
-  # Called by bin/claude: Team if the folder is marked or the shell is already on it.
+  # Called by bin/claude: the real `claude` unchanged unless a Team profile applies.
   __auto) shift
-    if is_team_env || find_marker >/dev/null; then cmd_run "$@"; else exec "$CLAUDE" "$@"; fi ;;
-  *) cmd_run "$@" ;;
+    [ -n "$PICK" ] || exec "$CLAUDE" "$@"
+    use_profile "$PICK"; cmd_run "$@" ;;
+  *) use_profile "${PICK:-default}"; cmd_run "$@" ;;
 esac

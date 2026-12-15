@@ -62,6 +62,33 @@ login api_key_helper "" "" > "$HOME/.claude-team/fake-login"
 t "apiKeyHelper: refuses" 1 "api_key_helper" in_dir "$HOME/customer" claude hi
 t "version needs no check" 0 "args=--version" in_dir "$HOME/customer" claude --version
 t "personal login untouched" 0 "org-personal" cat "$HOME/.claude/fake-login"
+login claude.ai org-team team > "$HOME/.claude-team/fake-login"
+A="$HOME/acme"; mkdir -p "$A/sub" "$HOME/customer/acme-inside"
+acme_login() { echo y | claude-team @acme login; }
+t "second team: mark before login" 0 "Run: claude-team @acme login" claude-team @acme mark "$A"
+t "second team: refuses before login, no fallback" 1 "Run: claude-team @acme login" in_dir "$A" claude hi
+t "second team: same organisation as the first is refused" 1 "already uses this organisation" acme_login
+login claude.ai org-acme team > "$HOME/next-login"
+t "second team: login" 0 "Done." acme_login
+t "second team: its folder" 0 "RAN dir=.claude-team-acme" in_dir "$A/sub" claude hi
+t "plain claude-team follows the marker" 0 "RAN dir=.claude-team-acme" in_dir "$A" claude-team hi
+t "first team still has its own folder" 0 "RAN dir=.claude-team key" in_dir "$HOME/customer" claude hi
+t "asking for another team than the folder's: refused" 1 "marked for profile 'default', not 'acme'" in_dir "$HOME/customer" claude-team @acme hi
+t "@name in any other folder" 0 "RAN dir=.claude-team-acme" in_dir "$HOME/private" claude-team @acme hi
+t "from a session of team 1 into team 2's folder" 0 "RAN dir=.claude-team-acme key=none url=none session=none" in_dir "$A" env CLAUDE_CONFIG_DIR="$HOME/.claude-team" CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s claude hi
+claude-team @acme mark "$HOME/customer/acme-inside" >/dev/null
+t "nearest marker wins" 0 "RAN dir=.claude-team-acme" in_dir "$HOME/customer/acme-inside" claude hi
+ln -s "$A" "$HOME/customer/acme-link"; ln -s "$A/sub" "$HOME/customer/acme-sub-link"
+t "symlink to another team's marked folder: that team" 0 "RAN dir=.claude-team-acme" in_dir "$HOME/customer/acme-link" claude hi
+t "symlink between two teams: refused" 1 "disagree" in_dir "$HOME/customer/acme-sub-link" claude hi
+t "re-marking for another team: refused" 1 "already marked for profile 'acme'" claude-team mark "$A"
+t "unknown name: refused" 1 "Run: claude-team @nope login" in_dir "$HOME/private" claude-team @nope hi
+t "bad name: refused" 1 "not a profile name" claude-team @Bad_Name login
+mkdir "$HOME/evil"; echo 'profile: ../x' > "$HOME/evil/.use-claude-team"
+t "bad name in a marker: refused" 1 "invalid profile" in_dir "$HOME/evil" claude hi
+t "status lists the other team" 0 "Team profile 'acme'" in_dir "$HOME/private" claude-team status
+t "statusline names the team" 0 "TEAM acme" env CLAUDE_CONFIG_DIR="$HOME/.claude-team-acme" claude-team statusline
+t "unmarked folder is still personal" 0 "RAN dir=.claude key" in_dir "$HOME/private" claude hi
 t "install" 0 "Added" "$HERE/install.sh"
 t "install again" 0 "Already installed" "$HERE/install.sh"
 t "installed line wins in a login zsh" 0 "$HERE/bin/claude" /bin/zsh -lic 'whence -p claude'

@@ -30,6 +30,18 @@ claude                                # everywhere else: personal, as before
 
 The file travels with a copy of the folder, so `cca` agents use Team too. **Mark the folder you start `cca` in**: `cca` copies only that folder, so a marker in a parent folder is left behind and the agent would run on the personal account.
 
+### More than one Team organisation
+
+Put `@name` first, with a short name you choose (lowercase letters, digits, `-`). Each name has its own login, pinned organisation and session history.
+
+```sh
+claude-team @acme login                  # once: log in to the other Team organisation
+claude-team @acme mark ~/path/to/acme    # plain `claude` uses that one there
+claude-team @acme                        # once, in an unmarked folder
+```
+
+Without `@name`, `login` and `mark` mean the first Team organisation (`default`). In a marked folder, `claude` and `claude-team` follow the marker, and asking for another team there is refused. The nearest marker wins when folders are nested.
+
 ## Check which organisation a session uses
 
 ```sh
@@ -37,17 +49,17 @@ claude-team status       # in a terminal
 ! claude-team status     # inside a Claude Code session
 ```
 
-It shows the account of this session, and which one `claude` picks in this folder. Look at the **plan and the org id**, not the name: a personal Max organisation can have the company's name too. `plan: team` and `check: OK` is what you want. A Team session also shows `TEAM: <organisation> (team)` in its status line.
+It shows the account of this session, and which one `claude` picks in this folder, and every Team profile. Look at the **plan and the org id**, not the name: a personal Max organisation can have the company's name too. `plan: team` and `check: OK` is what you want. A Team session also shows `TEAM <name>: <organisation> (team)` in its status line.
 
 ## How it works
 
-- Claude Code keeps a separate login, in a separate macOS Keychain entry, for each `CLAUDE_CONFIG_DIR` ([docs](https://code.claude.com/docs/en/authentication#credential-management)). The Team profile is `~/.claude-team`.
-- `bin/claude` looks for a `.use-claude-team` file in the folder or above it. Found: it starts the Team profile. Not found: it starts the real `claude` unchanged.
+- Claude Code keeps a separate login, in a separate macOS Keychain entry, for each `CLAUDE_CONFIG_DIR` ([docs](https://code.claude.com/docs/en/authentication#credential-management)). The Team profile is `~/.claude-team`; a named one is `~/.claude-team-<name>`.
+- `bin/claude` looks for a `.use-claude-team` file in the folder or above it. Found: it starts the Team profile that the file names. Not found: it starts the real `claude` unchanged.
 - Before each Team start it runs `claude auth status` and refuses to start unless the login is a claude.ai login, on a Team plan, in the pinned organisation. It never falls back to the personal account.
 - It removes `ANTHROPIC_*`, `CLAUDE_CODE_OAUTH_*` and `CLAUDE_CODE_USE_*` variables, because those win over a login. It also refuses to start when a `.claude/settings.json` sets a key or another endpoint; `claude auth status` does not show that case.
 - It turns off `/feedback`, the feedback survey and error reports in Team sessions. Feedback uploads the conversation and is kept for 5 years.
 
-The scripts never read, print or store a token, open no port, and send nothing anywhere. `~/.claude-team/team-org-id` holds only the organisation id.
+The scripts never read, print or store a token, open no port, and send nothing anywhere. `team-org-id` in each profile folder holds only the organisation id.
 
 ### Why not a proxy on 127.0.0.1
 
@@ -66,11 +78,13 @@ The Team profile starts clean: your personal hooks, plugins, skills, MCP servers
 ln -s ~/.claude/CLAUDE.md ~/.claude-team/CLAUDE.md
 ```
 
+Do the same for each `~/.claude-team-<name>`.
+
 The tool chooses the account. Whether the Team organisation's terms and DPA cover a customer's data is for you to confirm. Team falls under Anthropic's Commercial Terms; Pro and Max fall under the Consumer Terms ([docs](https://code.claude.com/docs/en/legal-and-compliance#license)).
 
 ## Uninstall
 
-Delete the line ending in `# claude-team-proxy` from `~/.zshrc`. To log the Team profile out, run `claude-team auth logout` first.
+Delete the line ending in `# claude-team-proxy` from `~/.zshrc`. To log the Team profile out, run `claude-team auth logout` first (`claude-team @name auth logout` for each other one).
 
 ## Test
 
