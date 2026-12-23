@@ -69,6 +69,20 @@ out="$(in_dir "$HOME/keys" claude @hyre hi 2>&1)"; n=$((n+1)); case "$out" in *S
 t "logins: personal session" 0 "This session: personal" claude logins
 t "logins: named session" 0 "This session: @hyre" env "$H" claude logins
 t "logins: lists the others" 0 "@acme (claude @acme)" claude logins
+echo acme-dpa > "$HOME/.claude-acme/login-name"; echo mine > "$HOME/.claude/login-name"
+t "login-name: starts that login" 0 "claude: @acme-dpa, Acme B.V., plan team" claude @acme-dpa hi
+t "login-name: in the login's own folder" 0 "RAN dir=.claude-acme" claude @acme-dpa hi
+t "login-name: its own name still works" 0 "RAN dir=.claude-acme" claude @acme hi
+t "login-name of the normal login" 0 "RAN dir=.claude key" env "$H" CLAUDECODE=1 claude @mine hi
+t "logins: by login-name" 0 "@acme-dpa (claude @acme-dpa)" claude logins
+t "login by login-name: the same folder, no new one" 0 "Saved. Start a session with: claude @acme-dpa" typed 'y\n' claude login acme-dpa
+t "and no folder of that name" 1 "" test -e "$HOME/.claude-acme-dpa"
+echo acme-dpa > "$HOME/.claude-side/login-name"
+t "two logins with one name: refused" 1 "two logins go by the name 'acme-dpa'" claude @acme-dpa hi
+t "and no login under it" 1 "two logins go by" typed 'y\n' claude login acme-dpa
+echo '../x y' > "$HOME/.claude-side/login-name"
+t "a bad login-name counts as none" 0 "@side (claude @side)" claude logins
+rm "$HOME/.claude-acme/login-name" "$HOME/.claude/login-name" "$HOME/.claude-side/login-name"
 t "statusline names the login" 0 "@hyre: Acme B.V. (team)" typed '{}' env "$H" claude __statusline
 login claude.ai org-team max > "$HOME/.claude-hyre/fake-login"
 t "Team login now on a personal plan: refused" 1 "now on 'max'" claude @hyre hi

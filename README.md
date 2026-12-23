@@ -46,6 +46,7 @@ Look at the **plan and the org id**, not the name: a personal Max organisation c
 ## How it works
 
 - Claude Code keeps a separate login, in a separate macOS Keychain entry, for each `CLAUDE_CONFIG_DIR` ([docs](https://code.claude.com/docs/en/authentication#credential-management)). `@hyre` is `~/.claude-hyre`.
+- A login can go by another name: the first line of `login-name` in its folder, which `roost accounts label` writes. `@hyre` keeps working next to it, and the folder and the login stay. A name that two logins share is refused.
 - Before each `@name` start it runs `claude auth status` and refuses unless it is the organisation you saved. A login saved on a Team or Enterprise plan must still be on one.
 - It removes `ANTHROPIC_*`, `CLAUDE_CODE_OAUTH_*` and `CLAUDE_CODE_USE_*` variables, because those win over a login. It also refuses to start when a `.claude/settings.json` sets a key or another endpoint; `claude auth status` does not show that case.
 - It turns off `/feedback`, the feedback survey and error reports in `@name` sessions. Feedback uploads the conversation and is kept for 5 years.
